@@ -7,12 +7,19 @@ eigenfunctions  sin(n π x / L),  n = 1, 2, ...  Expanding the initial condition
 
 each mode then evolves independently in time:
 
-    heat:  u(x, t) = Σ b_n exp(-k λ_n² t) sin(λ_n x),   λ_n = n π / L.
+    heat:  u(x, t) = Σ b_n exp(-k λ_n² t) sin(λ_n x),   λ_n = n π / L,
+    wave:  u(x, t) = Σ [a_n cos(ω_n t) + (b_n / ω_n) sin(ω_n t)] sin(λ_n x),
+           ω_n = c λ_n,  with a_n from u(x,0) and b_n from u_t(x,0).
 
 In practice we truncate the series to N terms. For the heat equation the factor
 exp(-k λ_n² t) kills high modes very quickly, so for any t > 0 a modest N is
 essentially exact. At t = 0 a non-smooth f converges slowly (for a triangle,
 b_n ~ 1/n², so the truncation error is ~ 1/N).
+
+The wave equation has no damping: the 1/n² tail of a plucked string never
+dies out, so the truncation error stays ~ 1/N for all time. For that case we
+also provide d'Alembert's closed-form solution (:func:`wave_dalembert`), which
+is what the infinite series sums to.
 """
 
 from __future__ import annotations
@@ -116,3 +123,72 @@ def heat_exact(x, t: float, L: float, k: float, coeffs) -> np.ndarray:
     # Sum Σ w_n sin(λ_n x). (An explicit sum rather than `@`: on some macOS
     # NumPy builds the BLAS matmul emits spurious floating-point warnings.)
     return np.sum(weights[keep, None] * modes, axis=0)
+
+
+# --------------------------------------------------------------------------
+# Wave equation
+# --------------------------------------------------------------------------
+
+def wave_exact(x, t: float, L: float, c: float, disp_coeffs,
+               vel_coeffs=None) -> np.ndarray:
+    """Exact solution of u_tt = c² u_xx with fixed ends at time ``t``.
+
+    Each mode sin(λ_n x) is a standing wave oscillating at frequency
+    ω_n = c λ_n:
+
+        u = Σ [a_n cos(ω_n t) + (b_n / ω_n) sin(ω_n t)] sin(λ_n x).
+
+    Parameters
+    ----------
+    x : array_like
+        Points at which to evaluate.
+    t : float
+        Time.
+    L, c : float
+        String length and wave speed.
+    disp_coeffs : array_like
+        Sine coefficients a_1..a_N of the initial displacement u(x, 0).
+    vel_coeffs : array_like, optional
+        Sine coefficients b_1..b_N of the initial velocity u_t(x, 0)
+        (default: zero velocity).
+    """
+    a = np.asarray(disp_coeffs, dtype=float)
+    b = np.zeros_like(a) if vel_coeffs is None else np.asarray(vel_coeffs, dtype=float)
+    n_terms = max(len(a), len(b))
+    a = np.pad(a, (0, n_terms - len(a)))
+    b = np.pad(b, (0, n_terms - len(b)))
+    lam = np.arange(1, n_terms + 1) * np.pi / L
+    omega = c * lam
+    weights = a * np.cos(omega * t) + (b / omega) * np.sin(omega * t)
+    modes = np.sin(np.outer(lam, np.asarray(x, dtype=float)))
+    return np.sum(weights[:, None] * modes, axis=0)
+
+
+def odd_periodic_extension(f, L: float):
+    """Extend f on [0, L] to an odd, 2L-periodic function on the whole line.
+
+    This is exactly the function the Fourier sine series of f represents.
+    """
+    def F(s):
+        s = np.mod(np.asarray(s, dtype=float), 2 * L)  # now in [0, 2L)
+        right = s > L
+        out = np.empty_like(s)
+        out[~right] = f(s[~right])
+        out[right] = -f(2 * L - s[right])  # odd reflection about x = L
+        return out
+    return F
+
+
+def wave_dalembert(x, t: float, L: float, c: float, f) -> np.ndarray:
+    """d'Alembert's solution for zero initial velocity:
+
+        u(x, t) = ½ [F(x - ct) + F(x + ct)],
+
+    where F is the odd 2L-periodic extension of the initial displacement f.
+    The initial shape splits into two half-height copies travelling left and
+    right; the odd reflection makes them flip sign when they hit a fixed end.
+    This equals the *infinite* Fourier series, so it has no truncation error.
+    """
+    F = odd_periodic_extension(f, L)
+    x = np.asarray(x, dtype=float)
+    return 0.5 * (F(x - c * t) + F(x + c * t))

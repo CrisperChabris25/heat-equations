@@ -9,9 +9,11 @@ Only **NumPy**, **Matplotlib** and **pytest** are used.
 | Part | Equation | Status |
 |------|----------|--------|
 | 1 | Heat equation $u_t = k\,u_{xx}$ | ✅ FTCS, Crank–Nicolson |
-| 2 | Wave equation $u_{tt} = c^2 u_{xx}$ | 🚧 next |
+| 2 | Wave equation $u_{tt} = c^2 u_{xx}$ | ✅ leapfrog |
 
-![Heat diffusion of a hat function](figures/heat_diffusion.gif)
+| Heat diffusion of a hat function | Plucked string |
+|---|---|
+| ![Heat diffusion](figures/heat_diffusion.gif) | ![Plucked string](figures/wave_pluck.gif) |
 
 ---
 
@@ -23,6 +25,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 
 python examples/heat_demo.py   # writes every heat figure into figures/
+python examples/wave_demo.py   # writes every wave figure into figures/
 pytest                         # runs the convergence / stability tests
 ```
 
@@ -33,9 +36,11 @@ pdes/
   grid.py         grid + time-step helpers shared by all solvers
   exact.py        exact solutions (Fourier sine series) and initial conditions
   heat.py         heat-equation solvers: FTCS, Crank–Nicolson (+ Thomas algorithm)
+  wave.py         wave-equation solver: leapfrog, plus discrete energies
   convergence.py  observed order of accuracy from error data
 examples/
   heat_demo.py    generates every heat-equation figure
+  wave_demo.py    generates every wave-equation figure
   plot_style.py   shared plot styling
 tests/            pytest suite (error decreases at the expected rate, etc.)
 figures/          generated PNGs and GIFs
@@ -52,6 +57,13 @@ x, t, U = heat.solve_crank_nicolson(
     nx=81,                      # grid points, including both boundaries
     dt=1e-3, t_final=0.2,       # time step, final time
     save_times=[0, 0.05, 0.2],  # snapshots to return (rows of U)
+)
+
+from pdes import wave
+x, t, U = wave.solve_leapfrog(
+    f=exact.hat(L=1.0), g=None,     # initial displacement and velocity
+    L=1.0, c=1.0, nx=101, dt=0.009, t_final=2.0,
+    save_times="all",               # every step (needed for the energy)
 )
 ```
 
@@ -201,6 +213,164 @@ to about $5\times10^{6}$ by $t=0.1$.
 
 ---
 
+## Part 2: the wave equation
+
+$$
+u_{tt} = c^2 u_{xx}, \qquad 0<x<L, \qquad u(0,t)=u(L,t)=0, \qquad u(x,0)=f(x),\quad u_t(x,0)=g(x).
+$$
+
+### Exact solution
+
+Separation of variables again gives the modes $\sin(\lambda_n x)$ with
+$\lambda_n = n\pi/L$. This time each mode **oscillates** at frequency
+$\omega_n = c\lambda_n$ instead of decaying:
+
+$$
+u(x,t) = \sum_{n=1}^{\infty}\left[a_n\cos(\omega_n t) + \frac{b_n}{\omega_n}\sin(\omega_n t)\right]\sin(\lambda_n x),
+$$
+
+where $a_n$ are the sine coefficients of $f$ and $b_n$ those of $g$
+(`exact.wave_exact`). The test cases:
+
+* **Standing mode** $f=\sin(\pi x/L)$, $g=0$, so $u=\sin(\pi x/L)\cos(\pi c t/L)$.
+* **Plucked string**: $f$ is the hat function from Part 1 and $g=0$.
+
+Nothing damps the $1/n^2$ tail of the plucked string, so the truncated series
+has error $\sim 1/N$ *at every time*, unlike the heat equation. That is why
+`exact.wave_dalembert` also provides d'Alembert's closed form, which is what
+the infinite series sums to:
+
+$$
+u(x,t) = \tfrac12\left[F(x-ct) + F(x+ct)\right],
+$$
+
+where $F$ is the odd, $2L$-periodic extension of $f$. The hat splits into two
+half-height copies that travel in opposite directions and flip sign when they
+reflect off the fixed ends. The tests check that the two forms agree. The
+convergence study uses d'Alembert, so that series truncation does not pollute
+the finest grids.
+
+### Method: leapfrog (explicit centered differences)
+
+Replace *both* second derivatives by centered second differences:
+
+$$
+\frac{u_j^{n+1}-2u_j^n+u_j^{n-1}}{\Delta t^2} = c^2\,\frac{u_{j+1}^n-2u_j^n+u_{j-1}^n}{\Delta x^2}
+\quad\Longrightarrow\quad
+u_j^{n+1} = 2u_j^n - u_j^{n-1} + C^2\left(u_{j+1}^n-2u_j^n+u_{j-1}^n\right),
+$$
+
+with the **Courant number** $C = c\,\Delta t/\Delta x$. Each step uses the two
+previous levels. **Accuracy:** $O(\Delta t^2)+O(\Delta x^2)$.
+
+**The first step.** To compute $u^1$ we would need $u^{-1}$, which doesn't
+exist. Instead, Taylor-expand in time and use the PDE to replace $u_{tt}$:
+
+$$
+u(x,\Delta t) = f + \Delta t\, g + \frac{\Delta t^2}{2}\,\underbrace{u_{tt}}_{=c^2 f''} + O(\Delta t^3)
+\quad\Longrightarrow\quad
+u_j^1 = f_j + \Delta t\, g_j + \frac{C^2}{2}\left(f_{j+1}-2f_j+f_{j-1}\right).
+$$
+
+The shortcut $u^1 = f + \Delta t\,g$ looks harmless, but its $O(\Delta t^2)$
+error in $u^1$ is an $O(\Delta t)$ error in the *initial velocity*. It
+degrades the whole simulation to first order (see the convergence plot, where
+`first_step="naive"` is shown for comparison).
+
+### Stability: the CFL condition
+
+Substituting $u_j^n = G^n e^{i\theta j}$ gives a quadratic for the
+amplification factor:
+
+$$
+G^2 - 2\left(1 - 2C^2\sin^2\tfrac{\theta}{2}\right)G + 1 = 0 .
+$$
+
+The two roots multiply to 1. If they are complex they are conjugates with
+$|G|=1$: the scheme neither grows nor decays, just like the PDE. They are
+complex exactly when $\left|1-2C^2\sin^2(\theta/2)\right|\le 1$. For the worst
+mode $\theta=\pi$, that is
+
+$$
+\boxed{\,C = \frac{c\,\Delta t}{\Delta x} \le 1\,}\qquad\text{(Courant–Friedrichs–Lewy condition).}
+$$
+
+If $C>1$, one root is real with $|G|>1$ and the sawtooth mode grows
+exponentially. The physical picture is the **domain of dependence**. The true
+solution at $(x_j, t_{n+1})$ depends on initial data within distance
+$c\,t_{n+1}$. The scheme can only "see" $\Delta x$ further per step. If
+$c\,\Delta t > \Delta x$, the scheme is missing information the true solution
+depends on, and it cannot converge.
+
+**The magic time step.** At exactly $C=1$, the leapfrog solution equals
+d'Alembert's solution *exactly* at the grid points. The demo prints an error
+of $3\times10^{-16}$. That is why the convergence study uses $C=0.5$.
+
+### Energy
+
+Multiply the PDE by $u_t$ and integrate by parts (the fixed ends kill the
+boundary terms):
+
+$$
+E(t) = \frac12\int_0^L \left(u_t^2 + c^2 u_x^2\right)dx \quad\text{is constant.}
+$$
+
+`wave.py` provides two discrete versions:
+
+* `energy_simple`: $u_t$ by a centered difference in time, $u_x$ by a
+  difference across each cell. It approximates $E$ and is **approximately**
+  conserved: it wobbles by about $0.3\%$ here.
+* `energy_conserved`: the quantity leapfrog conserves **exactly** (up to round-off),
+  $E^{n+\frac12} = \frac12\sum \Delta x\left(\frac{u^{n+1}_j-u^n_j}{\Delta t}\right)^2 + \frac{c^2}{2}\sum \Delta x\,\frac{(u^{n+1}_{j+1}-u^{n+1}_j)(u^{n}_{j+1}-u^{n}_j)}{\Delta x^2}.$
+  The proof is a discrete integration by parts. For $C\le1$ this quantity is
+  positive, which gives a second proof of stability.
+
+Both differ slightly from the exact value $E=2$. They measure the energy of
+the *discrete* string, which approaches $E$ as $\Delta x\to0$.
+
+### Results
+
+All figures come from `python examples/wave_demo.py` with $L=1$ and $c=1$
+(the fundamental period is $2L/c=2$).
+
+**Numerical vs exact** ($n_x=81$, $C=0.8$). The exact curves are the Fourier
+series with $N=2000$ terms. For the plucked string, look closely near the
+corners of the trapezoid: there are small ripples.
+
+![Wave numerical vs exact](figures/wave_comparison.png)
+
+**Convergence** (max error at $t=0.75$, $C=0.5$):
+
+![Wave convergence](figures/wave_convergence.png)
+
+| Case | Observed order (least squares) |
+|---|---|
+| standing mode, Taylor first step | 2.00 |
+| standing mode, naive first step | 1.01 |
+| plucked string, Taylor first step | 0.63 (≈ 0.65 between the finest grids) |
+
+Why is the plucked string slower? Leapfrog is **dispersive**: on the grid,
+short waves travel slower than $c$. A smooth mode is unaffected to
+$O(\Delta x^2)$. A kink, however, contains every wavelength, down to the grid
+scale, so the corners smear into a trail of ripples. The max-norm error then
+decays like roughly $\Delta x^{2/3}$, which matches the classical theory for
+second-order schemes applied to data with a kink. Order 2 still holds for
+smooth data, and the accuracy is perfect at $C=1$.
+
+**CFL demo.** $C=0.95$ (stable) and $C=1.05$ (unstable). The unstable run
+develops the sawtooth predicted by the von Neumann analysis and reaches about
+$2\times10^{4}$ by $t=1$.
+
+![CFL demo](figures/wave_cfl.png)
+
+**Energy** over four periods ($n_x=101$, $C=0.9$). The simple discrete energy
+fluctuates at the $10^{-3}$ level. The leapfrog energy is constant to about
+$10^{-14}$, which is round-off.
+
+![Wave energy](figures/wave_energy.png)
+
+---
+
 ## Running the tests
 
 ```bash
@@ -215,4 +385,12 @@ The suite checks that:
 * Crank–Nicolson errors fall at order 2 (smooth data), and the documented
   first-order behaviour holds for the hat at large $r$;
 * FTCS is stable at $r=0.48$ and blows up at $r=0.52$, while Crank–Nicolson
-  stays stable at $r=50$.
+  stays stable at $r=50$;
+* the wave Fourier series matches d'Alembert's formula;
+* leapfrog is order 2 with an initial velocity when the Taylor first step is
+  used, and order 1 with the naive first step;
+* the plucked string converges at the reduced rate (about 2/3), and $C=1$
+  is exact;
+* leapfrog is stable at $C=0.95$ and blows up at $C=1.05$;
+* the leapfrog energy is conserved to round-off, and the simple energy to
+  $10^{-3}$.

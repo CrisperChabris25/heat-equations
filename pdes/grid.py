@@ -32,9 +32,10 @@ def make_time_steps(dt: float, t_final: float, save_times=None):
         Requested time step.
     t_final : float
         Final time.
-    save_times : sequence of float, optional
+    save_times : sequence of float or "all", optional
         Times at which the caller wants snapshots of the solution. Each is
-        rounded to the nearest time step. Defaults to ``[t_final]``.
+        rounded to the nearest time step. ``"all"`` saves every time step.
+        Defaults to ``[t_final]``.
 
     Returns
     -------
@@ -49,6 +50,10 @@ def make_time_steps(dt: float, t_final: float, save_times=None):
         raise ValueError("dt and t_final must be positive")
     nt = max(1, int(np.ceil(t_final / dt - 1e-9)))
     dt = t_final / nt
+    if isinstance(save_times, str):
+        if save_times != "all":
+            raise ValueError('save_times must be a sequence of times or "all"')
+        return dt, nt, np.arange(nt + 1)
     if save_times is None:
         save_times = [t_final]
     save_steps = np.rint(np.asarray(save_times, dtype=float) / dt).astype(int)
